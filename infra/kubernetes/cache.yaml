@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: studio-redis, namespace: studio-monitor}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: studio-redis}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: studio-redis}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              umask 077
+              password="$(cat /run/auth/password)"
+              case "$password" in ''|*[!a-fA-F0-9]*) echo 'Expected a hexadecimal cache credential' >&2; exit 1;; esac
+              test "${#password}" -ge 32
+              printf 'requirepass %s\n' "$password" > /data/auth.conf
+              unset password
+              exec redis-server /data/auth.conf --bind 0.0.0.0 --protected-mode yes --save '' --appendonly no --maxmemory 24mb --maxmemory-policy allkeys-lru --maxclients 24
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec:
+              command: ["sh","-ec",'REDISCLI_AUTH="$(cat /run/auth/password)" redis-cli ping | grep -qx PONG']
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: {port: redis}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: "10m", memory: "32Mi"}
+            limits: {cpu: "200m", memory: "80Mi"}
+          volumeMounts:
+            - {name: runtime, mountPath: /data}
+            - {name: auth, mountPath: /run/auth, readOnly: true}
+      volumes:
+        - name: runtime
+          emptyDir: {medium: Memory, sizeLimit: "1Mi"}
+        - name: auth
+          secret: {secretName: studio-cache-auth, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: studio-redis, namespace: studio-monitor}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: studio-redis}
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: studio-redis-monitor-only, namespace: studio-monitor}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: studio-redis}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: studio-sampler}
+      ports: [{protocol: TCP, port: 6379}]
+  egress: []

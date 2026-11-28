@@ -1,0 +1,175 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+install -d -m 0700 /etc/studio-node /etc/rancher/k3s
+
+base64 -d <<< '${collector_gz}' | gzip -dc > /etc/studio-node/collector.mjs
+base64 -d <<< '${cache_gz}' | gzip -dc > /etc/studio-node/cache.yaml
+base64 -d <<< '${manifest_gz}' | gzip -dc > /etc/studio-node/kubernetes.yaml
+
+cat > /usr/local/sbin/studio-k3s-runtime <<'RUNTIME'
+${common_runtime}
+RUNTIME
+chmod 0700 /usr/local/sbin/studio-k3s-runtime
+
+cat > /usr/local/sbin/studio-prune-workers <<'PRUNE'
+${prune_script}
+PRUNE
+chmod 0700 /usr/local/sbin/studio-prune-workers
+cat > /etc/systemd/system/studio-prune-workers.service <<'PRUNEUNIT'
+[Unit]
+Description=Remove stale registrations for retired studio workers
+After=k3s.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/studio-prune-workers '${region}' '${roster_name}'
+PRUNEUNIT
+cat > /etc/systemd/system/studio-prune-workers.timer <<'PRUNETIMER'
+[Unit]
+Description=Check the Terraform worker roster
+[Timer]
+OnBootSec=12min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target
+PRUNETIMER
+
+cat > /etc/rancher/k3s/config.yaml <<'K3SCONFIG'
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+agent-token-file: /etc/rancher/k3s/agent-password
+node-name: studio-control
+node-ip: "${private_ip}"
+advertise-address: "${private_ip}"
+tls-san:
+  - "${private_ip}"
+disable:
+  - traefik
+  - servicelb
+  - local-storage
+K3SCONFIG
+
+cat > /etc/systemd/system/k3s.service <<'K3SUNIT'
+[Unit]
+Description=K3s studio control plane
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+TasksMax=infinity
+Restart=always
+RestartSec=10
+TimeoutStartSec=5min
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+ExecStart=/usr/local/bin/k3s server
+
+[Install]
+WantedBy=multi-user.target
+K3SUNIT
+
+cat > /usr/local/sbin/studio-node-setup <<'SETUP'
+#!/bin/bash
+set -euo pipefail
+umask 077
+/usr/local/sbin/studio-k3s-runtime
+if [ ! -s /etc/rancher/k3s/agent-password ]; then
+  /usr/bin/python3 -c 'import secrets; print(secrets.token_hex(32))' > /etc/rancher/k3s/agent-password.tmp
+  mv -f /etc/rancher/k3s/agent-password.tmp /etc/rancher/k3s/agent-password
+fi
+systemctl enable --now k3s.service
+
+k() { /usr/local/bin/k3s kubectl "$@"; }
+k wait --for=condition=Ready node/studio-control --timeout=150s
+/usr/bin/python3 - '${region}' '${join_name}' <<'PYJOIN'
+import json
+import re
+import sys
+from pathlib import Path
+import boto3
+
+region, name = sys.argv[1:]
+path = Path("/var/lib/rancher/k3s/server/agent-token")
+token = path.read_text().strip()
+if path.is_symlink() or not re.match(r"^K10[0-9a-f]{64}::", token):
+    raise RuntimeError("K3s has not initialized a separate secure agent credential")
+instance_id = Path("/run/studio-instance-id").read_text().strip()
+ssm = boto3.client("ssm", region_name=region)
+ssm.put_parameter(Name=name, Type="SecureString", Overwrite=True,
+                  Value=json.dumps({"controller": instance_id, "credential": token}))
+PYJOIN
+k create namespace studio-monitor --dry-run=client -o yaml | k apply -f -
+k -n studio-monitor create configmap studio-node-collector --from-file=collector.mjs=/etc/studio-node/collector.mjs --dry-run=client -o yaml | k apply -f -
+
+# The value travels from the scoped instance role to Kubernetes in memory.
+# Server-side apply avoids recording a second secret copy in client annotations.
+/usr/bin/python3 - '${region}' '${parameter_name}' '${api_url}' <<'PYTOKEN' | k apply --server-side --field-manager=studio-node -f -
+import base64
+import json
+import sys
+import boto3
+
+region, parameter, endpoint = sys.argv[1:]
+token = boto3.client("ssm", region_name=region).get_parameter(Name=parameter, WithDecryption=True)["Parameter"]["Value"]
+values = {"STUDIO_URL": endpoint, "CLUSTER_TOKEN": token}
+secret = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {"namespace": "studio-monitor", "name": "studio-publisher"},
+    "type": "Opaque",
+    "data": {name: base64.b64encode(value.encode()).decode() for name, value in values.items()},
+}
+json.dump(secret, sys.stdout)
+PYTOKEN
+if [ -z "$(k -n studio-monitor get secret studio-cache-auth --ignore-not-found -o name)" ]; then
+  /usr/bin/python3 -c 'import secrets,sys; sys.stdout.write(secrets.token_hex(32))' |
+    k -n studio-monitor create secret generic studio-cache-auth --from-file=password=/dev/stdin
+fi
+k apply -f /etc/studio-node/cache.yaml
+k -n studio-monitor rollout status deployment/studio-redis --timeout=240s
+k apply -f /etc/studio-node/kubernetes.yaml
+
+# Prove the first snapshot reached the API. Reuse in-flight jobs on retries.
+sample=studio-first-sample
+failed=$(k -n studio-monitor get job "$sample" --ignore-not-found -o 'jsonpath={.status.conditions[?(@.type=="Failed")].status}')
+if [ "$failed" = True ]; then
+  k -n studio-monitor delete job "$sample" --wait=true
+fi
+existing=$(k -n studio-monitor get job "$sample" --ignore-not-found -o name)
+if [ -z "$existing" ]; then
+  k -n studio-monitor create job "$sample" --from=cronjob/studio-sampler
+fi
+k -n studio-monitor wait --for=condition=complete "job/$sample" --timeout=180s
+echo "Studio monitoring is ready. The first collector Job completed."
+SETUP
+chmod 0700 /usr/local/sbin/studio-node-setup
+
+cat > /etc/systemd/system/studio-node-setup.service <<'SETUPUNIT'
+[Unit]
+Description=Install K3s and publish the portfolio's first system sample
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=45s
+TimeoutStartSec=20min
+ExecStart=/usr/local/sbin/studio-node-setup
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+SETUPUNIT
+systemctl daemon-reload
+systemctl enable --now studio-prune-workers.timer
+systemctl enable --now --no-block studio-node-setup.service

@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: studio-observer, namespace: studio-monitor}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: studio-node-observer}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes","pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes"]
+    verbs: ["list"]
+  - nonResourceURLs: ["/readyz","/version"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: studio-node-observer}
+subjects:
+  - {kind: ServiceAccount, name: studio-observer, namespace: studio-monitor}
+roleRef: {kind: ClusterRole, name: studio-node-observer, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: studio-sampler, namespace: studio-monitor}
+spec:
+  schedule: "*/15 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 150
+      backoffLimit: 1
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: studio-sampler}
+        spec:
+          serviceAccountName: studio-observer
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: collect
+              image: node:24-alpine
+              command: ["node","--max-old-space-size=72","/app/collector.mjs"]
+              envFrom:
+                - secretRef: {name: studio-publisher}
+              env:
+                - {name: REDIS_HOST, value: studio-redis}
+                - {name: REDIS_PASSWORD_FILE, value: /run/cache-auth/password}
+                - name: COLLECTOR_JOB_UID
+                  valueFrom:
+                    fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']"}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              resources:
+                requests: {cpu: "20m", memory: "48Mi"}
+                limits: {cpu: "350m", memory: "144Mi"}
+              volumeMounts:
+                - {name: code, mountPath: /app, readOnly: true}
+                - {name: auth, mountPath: /run/cache-auth, readOnly: true}
+          volumes:
+            - name: code
+              configMap: {name: studio-node-collector, items: [{key: collector.mjs, path: collector.mjs}]}
+            - name: auth
+              secret: {secretName: studio-cache-auth, defaultMode: 0440}

@@ -1,0 +1,1 @@
+{"name":"liz-open-studio","private":true,"type":"module","scripts":{"build":"node application/scripts/build.mjs","test":"node --test application/tests/*.test.mjs","dev":"node application/scripts/dev.mjs"}}

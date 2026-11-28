@@ -1,0 +1,98 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+install -d -m 0700 /etc/rancher/k3s
+cat > /usr/local/sbin/studio-k3s-runtime <<'RUNTIME'
+${common_runtime}
+RUNTIME
+chmod 0700 /usr/local/sbin/studio-k3s-runtime
+
+cat > /etc/systemd/system/k3s-agent.service <<'AGENTUNIT'
+[Unit]
+Description=K3s studio worker
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+TasksMax=infinity
+Restart=always
+RestartSec=10
+TimeoutStartSec=5min
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+ExecStart=/usr/local/bin/k3s agent
+
+[Install]
+WantedBy=multi-user.target
+AGENTUNIT
+
+cat > /usr/local/sbin/studio-worker-setup <<'SETUP'
+#!/bin/bash
+set -euo pipefail
+umask 077
+/usr/local/sbin/studio-k3s-runtime
+
+/usr/bin/python3 - '${region}' '${join_name}' '${control_id}' <<'PYCREDENTIAL'
+import json
+import re
+import sys
+from pathlib import Path
+import boto3
+
+region, name, controller = sys.argv[1:]
+value = boto3.client("ssm", region_name=region).get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+if value == "pending":
+    sys.exit("The control plane has not published its agent credential yet.")
+data = json.loads(value)
+credential = data.get("credential", "")
+if data.get("controller") != controller or not re.fullmatch(r"K10[0-9a-f]{64}::[^\r\n]+", credential):
+    sys.exit("Waiting for the expected control plane to publish its secure agent credential.")
+target = Path("/etc/rancher/k3s/agent-token")
+temporary = target.with_suffix(".tmp")
+temporary.write_text(credential + "\n")
+temporary.replace(target)
+PYCREDENTIAL
+
+instance_id=$(cat /run/studio-instance-id)
+cat > /etc/rancher/k3s/config.yaml <<K3SCONFIG
+server: "https://${control_ip}:6443"
+token-file: /etc/rancher/k3s/agent-token
+node-name: "studio-worker-${worker_slot}-$instance_id"
+node-ip: "${worker_ip}"
+node-label:
+  - "studio.local/managed-worker=true"
+  - "studio.local/instance-id=$instance_id"
+K3SCONFIG
+systemctl enable --now k3s-agent.service
+echo "Studio worker connected to the private control plane."
+SETUP
+chmod 0700 /usr/local/sbin/studio-worker-setup
+
+cat > /etc/systemd/system/studio-worker-setup.service <<'SETUPUNIT'
+[Unit]
+Description=Install and join the studio worker
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=45
+TimeoutStartSec=20min
+ExecStart=/usr/local/sbin/studio-worker-setup
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+SETUPUNIT
+systemctl daemon-reload
+systemctl enable --now --no-block studio-worker-setup.service

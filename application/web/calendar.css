@@ -1,0 +1,250 @@
+.cal-intro {
+  padding-bottom: 27px;
+}
+.cal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(270px, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.cal-panel,
+.cal-detail,
+.cal-manage {
+  padding: clamp(16px, 2.5vw, 32px);
+}
+.cal-controls,
+.cal-month,
+.cal-filters,
+.cal-view,
+.slot-list,
+.owner-week,
+.owner-row {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cal-controls,
+.cal-filters {
+  justify-content: space-between;
+}
+.cal-month h2 {
+  font-size: 1.65rem;
+}
+.cal-month .small {
+  font-size: 1.2rem;
+  min-width: 36px;
+  padding: 2px 7px;
+}
+.cal-filters {
+  margin: 16px 0;
+}
+.cal-view {
+  gap: 2px;
+}
+.cal-view .small {
+  padding: 5px 8px;
+  font-size: 0.88rem;
+  border-color: transparent;
+}
+.cal-view button[aria-pressed="true"] {
+  background: #e5eddf;
+  border-color: #b6c8b1;
+}
+.cal-zone,
+.cal-field {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.cal-zone select {
+  max-width: 185px;
+}
+.cal-zone select,
+.cal-field input,
+.cal-field select,
+.owner-week input,
+.owner-row select {
+  border: 1px solid #b7bdae;
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  padding: 7px;
+  max-width: 100%;
+}
+.cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.cal-wd {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.84rem;
+  padding: 6px 0;
+}
+.cal-cell {
+  position: relative;
+  min-height: 48px;
+  background: transparent;
+  color: #596358;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font: inherit;
+}
+.cal-cell.has {
+  background: #f0f3e9;
+  font-weight: 650;
+}
+.cal-cell i {
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #56704f;
+}
+.cal-cell.other {
+  opacity: 0.65;
+}
+.cal-cell[aria-pressed="true"] {
+  border-color: var(--green);
+  background: #dce8d3;
+  color: var(--green);
+}
+.cal-cell[aria-current="date"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cal-detail h3,
+.cal-manage h2 {
+  margin: 7px 0 12px;
+}
+.cal-detail p {
+  margin: 9px 0;
+}
+.slot-list {
+  margin: 9px 0;
+}
+.slot {
+  background: white;
+  border: 1px solid #bcc6b8;
+  border-radius: 5px;
+  color: var(--green);
+  padding: 6px 11px;
+  font-weight: 550;
+}
+.slot:hover {
+  background: #e5eddf;
+}
+.cal-time {
+  font-weight: 650;
+}
+.text-btn {
+  border: 0;
+  background: none;
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 4px 0;
+}
+.cal-form,
+.cal-field {
+  display: grid;
+  gap: 6px;
+}
+.cal-form {
+  gap: 12px;
+  margin-top: 13px;
+}
+.cal-form .btn {
+  justify-self: start;
+}
+.cal-manage {
+  margin-bottom: 20px;
+}
+.cal-manage .cal-field {
+  margin: 12px 0;
+  max-width: 680px;
+}
+.agenda-row,
+.owner-event {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cal-agenda {
+  max-height: 430px;
+  overflow-y: auto;
+}
+.owner-section {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+}
+.owner-section h3 {
+  font-size: 1.5rem;
+  margin-bottom: 12px;
+}
+.owner-week {
+  margin: 5px 0;
+}
+.owner-week span {
+  min-width: 40px;
+}
+.owner-row {
+  align-items: end;
+}
+.owner-row .cal-field {
+  min-width: 120px;
+}
+.owner-event p {
+  overflow-wrap: anywhere;
+}
+.cal-detail:empty {
+  display: none;
+}
+nav {
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .cal-layout {
+    grid-template-columns: 1fr;
+  }
+  .cal-detail {
+    scroll-margin-top: 10px;
+  }
+  .cal-cell {
+    min-height: 41px;
+  }
+  .cal-panel .status {
+    font-size: 0.83rem;
+  }
+  .cal-controls {
+    align-items: flex-start;
+  }
+  header {
+    padding-block: 8px;
+  }
+  nav {
+    gap: 10px;
+  }
+  .cal-manage input,
+  .cal-field {
+    min-width: 0;
+  }
+}
+@media (max-width: 540px) {
+  header {
+    display: block;
+  }
+  nav {
+    justify-content: space-between;
+    margin-top: 4px;
+  }
+  nav a {
+    padding: 5px 0;
+  }
+  .cal-month h2 {
+    font-size: 1.35rem;
+  }
+}
