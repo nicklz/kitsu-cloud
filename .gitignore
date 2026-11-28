@@ -1,0 +1,46 @@
+# ALL locally installed studio tools and data
+.studio/
+
+# Node.js
+node_modules/
+.npm/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+
+# Build artifacts
+dist/
+build/
+coverage/
+*.zip
+*.log
+*.tmp
+
+# Secrets
+.env
+.env.*
+!.env.example
+.aws/
+.ssh/
+*.pem
+*.key
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Editors and operating systems
+.vscode/
