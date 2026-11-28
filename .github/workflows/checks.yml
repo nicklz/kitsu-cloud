@@ -1,0 +1,10 @@
+name: Checks
+
+on:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "No automated checks configured yet."
