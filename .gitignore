@@ -43,4 +43,5 @@ coverage/
 *.db
 
 # Editors and operating systems
+.openai/*
 .vscode/
