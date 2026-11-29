@@ -48,8 +48,14 @@ variable "reminder_schedule" {
   type    = string
   default = "rate(15 minutes)"
 }
+variable "deployment_account_id" {
+  type        = string
+  default     = null
+  description = "AWS account verified by the lifecycle command."
+}
 provider "aws" {
-  region = var.region
+  region              = var.region
+  allowed_account_ids = var.deployment_account_id == null ? null : [var.deployment_account_id]
   default_tags { tags = { Project = var.stack, ManagedBy = "Terraform" } }
 }
 data "aws_caller_identity" "here" {}

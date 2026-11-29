@@ -9,8 +9,8 @@ GUIDES = {
     "account": (
         "AWS deployment account",
         [
-            "Have an AWS account and a role that can provision EC2/VPC, IAM, RDS, API Gateway, Lambda, SES, Scheduler, SSM and CloudWatch.",
-            "For a company account, ask its administrator for an assigned role and access portal. Terraform creates the app’s runtime roles.",
+            "Use your personal AWS account and a development IAM user or role with permission to provision EC2/VPC, IAM, RDS, API Gateway, Lambda, SES, Scheduler, SSM and CloudWatch.",
+            "Sign in to the AWS console in your Windows browser. Your WSL CLI uses its own Linux profile under ~/.aws/. Terraform creates the app’s runtime roles.",
         ],
         [
             ("AWS account console", "https://console.aws.amazon.com/"),
@@ -24,13 +24,26 @@ GUIDES = {
         "Existing AWS profile",
         [
             "Pick a name printed by the installer. To see the same names yourself, run aws configure list-profiles.",
-            "To reuse one next time, run AWS_PROFILE=your-profile make install.",
+            "The installer remembers this profile name for future Make commands. AWS_PROFILE=your-profile overrides it for one run.",
         ],
         [
             (
                 "AWS profile guide",
                 "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html",
             )
+        ],
+    ),
+    "login": (
+        "Browser sign-in · personal AWS account",
+        [
+            "In Ubuntu on WSL, use AWS CLI 2.32 or newer. The installer runs aws login --remote so you can open the printed link in your Windows browser and paste the returned code into Ubuntu.",
+            "Sign in with your personal development IAM user. Give it SignInLocalDevelopmentAccess for browser login and permissions for the resources Terraform manages.",
+            "To renew a saved personal session, run aws login --profile liz --region us-east-1 --remote (use your actual profile name). Then repeat the Make command.",
+        ],
+        [
+            ("Sign in with console credentials", "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html"),
+            ("Development sign-in policy", "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/SignInLocalDevelopmentAccess.html"),
+            ("Install or update AWS CLI", "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"),
         ],
     ),
     "sso": (
@@ -49,7 +62,7 @@ GUIDES = {
     "keys": (
         "Access keys · hidden input",
         [
-            "For temporary keys, open your AWS access portal, select the account and role, then Access keys. Copy the access key ID, secret access key and session token.",
+            "If you already have temporary credentials, enter the access key ID, secret access key and session token together.",
             "For an IAM user, open IAM → Users → your user → Security credentials → Create access key → Command Line Interface. Copy the key ID and one-time secret. Leave session token empty for this type.",
             "Use a deployment role or IAM user. Keep the values in this terminal. They are discarded when this command exits.",
         ],

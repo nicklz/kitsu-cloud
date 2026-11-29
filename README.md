@@ -13,30 +13,33 @@ Run the Make commands from the project root. The build writes the website, downl
 
 ## One-command AWS installation
 
-Extract the ZIP, open a terminal in the **Liz-Open-Studio** folder, and run:
+On an existing WSL deployment, unpack the updated source into the **original checkout** and run `make up`. Keep its private `.studio/` and Terraform state in place. For a new checkout, open Ubuntu in the folder containing `Makefile` and run:
 
 ```sh
 make install
 ```
 
-On a Mac or Ubuntu installation without a working Make command, use `bash install.sh` from the same folder. WSL2 Ubuntu also works with this entry point. Current Intel/AMD 64-bit and ARM64 platforms are supported. Downloads require internet access and OS packages may request the machine administrator password. The installer reuses working tools, installs missing dependencies, accepts an existing AWS login or guides you through authentication, then shows the account and resources before deployment. One sender inbox and an AWS deployment role are needed for public email bookings. See [the input guide](SETUP.md).
+On a Mac or Ubuntu installation without a working Make command, use `bash install.sh` from the same folder. WSL2 Ubuntu also works with this entry point. Current Intel/AMD 64-bit and ARM64 platforms are supported. Downloads require internet access and OS packages may request the machine administrator password. The installer reuses working tools, installs missing dependencies, accepts an existing AWS login or guides you through authentication, then shows the account and resources before deployment. A personal AWS console login works with the installer. Email delivery requires an SES sender. See [the input guide](SETUP.md).
 
 The build runs locally. Terraform creates a **us-east-1** stack with one **t3.medium** running a real single-node K3s cluster, a 20 GiB gp3 root disk, a public IPv4 address for outbound access, private Aurora PostgreSQL Serverless v2, API Gateway, application and mail Lambdas, scheduled jobs, IAM roles, logs and encrypted parameters. The web application runs on Lambda. The Kubernetes cluster runs the Node.js collector and its private in-cluster Redis cache. The database initializer creates tables and indexes and up to three labeled example reservations on a fresh database. Samples never send mail. Subsequent installs preserve existing bookings. Readiness checks exercise the guest catalog and wait up to twelve minutes (twenty when extra workers are requested) for an actual Ready-node sample. `make status` checks again if bootstrap takes longer.
 
 | Command | Result |
 | --- | --- |
 | `make help`, `make guide` | Open the command palette or the illustrated setup instructions |
-| `make install`, `make up` | Check dependencies, authenticate, build, apply Terraform, initialize and check readiness |
+| `make install`, `make login` | Set up and deploy, or renew a personal AWS login without deploying |
+| `make up` | Build and auto-apply with the saved settings, print live links, check readiness |
+| `make up configure`, `make down configure` | Select a profile, review settings and confirm the requested operation |
+| `make links`, `make kube-dashboard` | Reprint application, AWS and billing links, or start the private Headlamp browser tunnel |
 | `make plan`, `make doctor` | Preview AWS changes or check tools and sign-in |
 | `make status`, `make seed` | Inspect the deployment or rerun the idempotent initializer |
 | `make verify-email`, `make test-email` | Inspect SES readiness or invoke the deployed Lambda against the AWS mailbox simulator |
 | `make owner-key`, `make deposits` | Retrieve the private organizer key or configure optional payment secrets |
-| `make down` | Confirm the stack name and destroy all resources this installation manages, including its database |
+| `make down` | Immediately destroy the stack and its data without confirmation. Keep settings for the next up |
 | `make reset` | Confirm the stack name, destroy, rebuild, and reseed |
 | `make dev`, `make test`, `make build` | Start locally, run tests, or build the website, downloadable source and three Lambda ZIPs |
 | `make clean` | Remove generated build output; retain Terraform state and locally installed tools |
 
-Named profiles work with `AWS_PROFILE=liz make install`. For unattended deployment provide valid role credentials, `SES_FROM_EMAIL` and `STUDIO_AUTO_APPROVE=1`. Explicit booking-only installations can set `STUDIO_BOOKING_ONLY=1`. For unattended teardown use `STUDIO_CONFIRM_DESTROY=<exact-stack-name>`. Set `STUDIO_STACK` on the first install to select a unique name. Switch projects or accounts in a separate checkout. Regular terminal output uses color and icons. Set `NO_COLOR=1` to disable color, `STUDIO_PLAIN=1` for plain labels, or `STUDIO_COLOR=always` to force ANSI styling in compatible logs.
+A working local profile such as `liz` is reused. To choose explicitly, use `AWS_PROFILE=liz make install`. For unattended first setup, provide valid credentials, `SES_FROM_EMAIL` (or `STUDIO_BOOKING_ONLY=1`) and `STUDIO_AUTO_APPROVE=1`. Daily up and down commands run without confirmation. Set `STUDIO_STACK` on the first install to select a unique name. Switch projects or accounts in a separate checkout. Regular terminal output uses color and icons. Set `NO_COLOR=1` to disable color, `STUDIO_PLAIN=1` for plain labels, or `STUDIO_COLOR=always` to force ANSI styling in compatible logs.
 
 Keep this checkout, `.studio/deployment.json` and the Terraform state (normally `infra/terraform/studio/terraform.tfstate` on new installations) secure and backed up. Terraform state can contain secrets. Teardown needs the original state and AWS account. A successful `make down` removes stack-owned identities, schedules, networking, VM/disk, logs and the database without a final snapshot. Pre-existing identities, AWS sign-in profiles, external account approvals and external Stripe objects retain their own lifecycles. Local private settings and Terraform state are excluded from public downloads.
 

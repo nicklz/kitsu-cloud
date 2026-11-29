@@ -1,8 +1,9 @@
 """Lifecycle commands for one AWS installation per checkout."""
 
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, fcntl, json, os, re, shutil, subprocess, sys, tempfile
 from console import authenticate, confirm, line, prompt, private_prompt
 from guide import guide
+from endpoints import show_links, billing_links, dashboard
 from readiness import check as readiness
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def aws(*args, optional=False):
                 + args[0]
                 + " "
                 + args[1]
-                + ". Ask the administrator of this deployment role for the permission named below.",
+                + ". Check the permissions on the IAM user or role signed in here.",
                 "warn",
             )
             guide("account")
@@ -108,10 +109,14 @@ def state_directory():
 
     if has_state(legacy):
         if has_state(stackdir):
-            raise SystemExit("Both the previous and current Terraform folders contain state. Restore one authoritative state before running this command.")
+            raise SystemExit(
+                "Both the previous and current Terraform folders contain state. Restore one authoritative state before running this command."
+            )
         return legacy
     if (legacy / "terraform.tfstate.backup").exists() and not has_state(stackdir):
-        raise SystemExit("The previous Terraform folder has a backup but no active state. Restore the original active state before continuing.")
+        raise SystemExit(
+            "The previous Terraform folder has a backup but no active state. Restore the original active state before continuing."
+        )
     return stackdir
 
 
@@ -120,7 +125,12 @@ def state_workspace(directory):
     workspace = os.environ.get("TF_WORKSPACE") or (
         selected.read_text().strip() if selected.is_file() else "default"
     )
-    if not workspace or workspace in (".", "..") or "/" in workspace or "\\" in workspace:
+    if (
+        not workspace
+        or workspace in (".", "..")
+        or "/" in workspace
+        or "\\" in workspace
+    ):
         raise SystemExit("Invalid local Terraform workspace name.")
     return workspace
 
@@ -132,46 +142,94 @@ def active_state(directory):
     return directory / "terraform.tfstate.d" / workspace / "terraform.tfstate"
 
 
-def configure(command, account):
-    old = json.loads(settings_file.read_text()) if settings_file.is_file() else {}
+def saved_settings():
+    return json.loads(settings_file.read_text()) if settings_file.is_file() else {}
+
+
+def verify_state_target(path, stack, account):
+    # Legacy deployment.json files did not record the workspace. Check identities
+    # already in local state before issuing an unattended apply or destroy.
+    with path.open() as stream:
+        resources = json.load(stream).get("resources", [])
+    markers = {
+        ("data", "aws_caller_identity", "here"): ("account_id", account),
+        ("managed", "aws_rds_cluster", "studio"): ("cluster_identifier", stack),
+    }
+    for resource in resources:
+        marker = markers.get(
+            (resource.get("mode"), resource.get("type"), resource.get("name"))
+        )
+        if marker and not resource.get("module"):
+            field, expected = marker
+            for item in resource.get("instances", []):
+                value = item.get("attributes", {}).get(field)
+                if value and value != expected:
+                    raise SystemExit(
+                        "Terraform state belongs to a different account or stack. Restore the matching state and workspace before continuing."
+                    )
+
+
+def configure(command, account, wizard=False):
+    old = saved_settings()
     stack = os.environ.get("STUDIO_STACK", old.get("stack", "liz-open-studio"))
     if old and (
         account != old["account"] or region != old["region"] or stack != old["stack"]
     ):
         raise SystemExit(
-            "This checkout belongs to another AWS account, region or stack. Use the original settings or a fresh checkout."
-        )
-    if not old and command in (
-        "down",
-        "reset",
-        "status",
-        "seed",
-        "owner-key",
-        "verify-email",
-        "test-email",
-        "deposits",
-    ):
-        raise SystemExit(
-            "No recorded installation in this checkout. Use make install first."
-        )
-    state = active_state(state_directory())
-    if old and command in ("down", "reset") and not state.is_file():
-        raise SystemExit(
-            "Terraform state is missing. Restore the original state before teardown."
+            "This checkout belongs to another AWS account, region or stack. Use its original account, settings and state."
         )
     write = command in ("install", "up", "plan", "reset")
-    sender = (
-        os.environ.get("SES_FROM_EMAIL", old.get("sender_email", ""))
-        if write
-        else old.get("sender_email", "")
-    )
-    create = old.get("create_sender_identity", False)
-    if write and (
-        not old
-        or sender != old.get("sender_email", "")
-        or (not sender and os.environ.get("STUDIO_BOOKING_ONLY") != "1")
+    if not old and not (write and command != "reset"):
+        raise SystemExit(
+            "No recorded installation in this checkout. Use the original deployment checkout."
+        )
+    state_home = state_directory()
+    state = active_state(state_home)
+    workspace = state_workspace(state_home)
+    if old.get("workspace", workspace) != workspace:
+        raise SystemExit(
+            "Terraform workspace differs from this checkout’s recorded workspace. Switch to the original workspace."
+        )
+    if not old and state.is_file():
+        raise SystemExit(
+            "Found Terraform state without deployment.json. Restore the matching .studio/deployment.json before continuing."
+        )
+    if (
+        old
+        and state.is_file()
+        and command in ("down", "install", "up", "reset", "plan")
     ):
-        if not sender and os.environ.get("STUDIO_BOOKING_ONLY") != "1":
+        verify_state_target(state, stack, account)
+    if (
+        old
+        and not state.is_file()
+        and (command in ("down", "reset") or old.get("phase", "applied") == "applied")
+        and old.get("phase") != "destroyed"
+    ):
+        raise SystemExit(
+            "Terraform state is missing. Restore the original active state before continuing."
+        )
+    if old.get("phase") == "destroyed" and not write and command != "down":
+        raise SystemExit(
+            "This stack was destroyed. Run make up to recreate it using the saved settings."
+        )
+
+    sender = old.get("sender_email", "")
+    create = old.get("create_sender_identity", False)
+    interactive = sys.stdin.isatty() and (
+        wizard or command in ("install", "plan", "reset")
+    )
+    if write:
+        sender = os.environ.get("SES_FROM_EMAIL", sender)
+        if os.environ.get("STUDIO_BOOKING_ONLY") == "1":
+            sender = ""
+        elif wizard and "SES_FROM_EMAIL" not in os.environ:
+            guide("sender")
+            choice = prompt(
+                "Sender address, or 'off' for bookings without email", sender or "off"
+            )
+            sender = "" if choice.lower() == "off" else choice
+        elif not old and not sender:
             identities = aws("sesv2", "list-email-identities")["EmailIdentities"]
             verified = [
                 i["IdentityName"]
@@ -180,31 +238,32 @@ def configure(command, account):
             ]
             if len(verified) == 1:
                 sender = verified[0]
-            elif sys.stdin.isatty():
+            elif interactive:
                 guide("sender")
-                sender = prompt("Sender for booking emails and reminders")
-        if not sender and os.environ.get("STUDIO_BOOKING_ONLY") != "1":
-            guide("sender")
-            raise SystemExit(
-                "A sender address is needed. Set SES_FROM_EMAIL, or explicitly select STUDIO_BOOKING_ONLY=1 for a studio without email."
-            )
-        create = False
-        if sender:
+                choice = prompt("Sender address, or 'off' to skip email for now", "off")
+                sender = "" if choice.lower() == "off" else choice
+            else:
+                raise SystemExit(
+                    "First setup needs a sender choice. Run make install, set SES_FROM_EMAIL, or set STUDIO_BOOKING_ONLY=1."
+                )
+        if not sender:
+            create = False
+        elif not old or sender != old.get("sender_email"):
             if not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", sender):
                 raise SystemExit("Enter a valid SES_FROM_EMAIL.")
             identity = aws(
                 "sesv2", "get-email-identity", "--email-identity", sender, optional=True
             )
             domain = (
-                aws(
+                None
+                if identity
+                else aws(
                     "sesv2",
                     "get-email-identity",
                     "--email-identity",
                     sender.split("@")[1],
                     optional=True,
                 )
-                if not identity
-                else None
             )
             create = not identity and not (domain or {}).get(
                 "VerifiedForSendingStatus", False
@@ -217,14 +276,14 @@ def configure(command, account):
     workers = str(old.get("worker_count", 0))
     if write:
         requested = os.environ.get("STUDIO_WORKERS")
-        if requested is None and not old and sys.stdin.isatty():
+        if requested is None and interactive and (not old or wizard):
             line("Kubernetes node count", "step")
             line(
                 "A single medium node runs K3s, Redis and monitoring. Each optional worker adds another t3.medium, 20 GiB gp3 and public IPv4 charge.",
                 "note",
             )
             line("AWS pricing · https://calculator.aws/", "note")
-            requested = prompt("Extra workers (0, 1 or 2)", "0")
+            requested = prompt("Extra workers (0, 1 or 2)", workers)
         if requested is not None:
             workers = requested
     if workers not in ("0", "1", "2"):
@@ -251,34 +310,127 @@ def configure(command, account):
     return cfg
 
 
-def record(cfg, account):
+def save_settings(settings):
     private.mkdir(exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile("w", dir=str(private), delete=False) as f:
-        json.dump(dict(cfg, account=account), f, indent=2)
+        json.dump(settings, f, indent=2)
         path = Path(f.name)
     path.chmod(0o600)
     path.replace(settings_file)
 
 
+def profile_name():
+    if os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get(
+        "AWS_WEB_IDENTITY_TOKEN_FILE"
+    ):
+        return saved_settings().get("profile")
+    return os.environ.get("AWS_PROFILE") or os.environ.get("AWS_DEFAULT_PROFILE")
+
+
+def record(cfg, account, phase):
+    save_settings(
+        dict(
+            cfg,
+            account=account,
+            profile=profile_name(),
+            phase=phase,
+            workspace=state_workspace(state_directory()),
+        )
+    )
+
+
 def main(command):
     os.umask(0o077)
+    if command in (
+        "install",
+        "up",
+        "up-configure",
+        "down",
+        "down-configure",
+        "reset",
+        "login",
+        "plan",
+    ):
+        private.mkdir(exist_ok=True, mode=0o700)
+        with (private / "lifecycle.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit(
+                    "Another lifecycle command is already running in this checkout."
+                )
+            return execute(command)
+    return execute(command)
+
+
+def execute(command):
     os.environ.update(AWS_REGION=region, AWS_DEFAULT_REGION=region)
-    account = authenticate()
+    wizard = command.endswith("-configure")
+    command = command.removesuffix("-configure")
+    if wizard and not sys.stdin.isatty():
+        raise SystemExit("Open a WSL terminal for this interactive configuration.")
+    old = saved_settings()
+    account = authenticate(
+        old.get("profile"),
+        interactive=command in ("install", "login", "reset", "doctor", "plan")
+        or wizard,
+        reselect=wizard or command == "login",
+        persistent=command == "login",
+    )
+    if command == "login":
+        if old and account != old["account"]:
+            raise SystemExit(
+                "Signed-in account differs from this installation. Use its original profile."
+            )
+        if old and profile_name():
+            save_settings(dict(old, profile=profile_name()))
+        line("AWS sign-in is ready.", "ok")
+        return
     if command == "doctor":
         doctor()
         print("Deployment tools and AWS credentials available.")
         return
     line("3  ·  Studio configuration")
-    cfg = configure(command, account)
-    confirm(command, account, cfg["stack"], cfg["worker_count"])
-    if command in ("install", "up", "reset", "plan"):
-        record(cfg, account)
+    cfg = configure(command, account, wizard)
+    line(
+        f"{cfg['stack']} · {region} · workspace {state_workspace(state_directory())} · AWS account {account}",
+        "note",
+    )
+    line(
+        f"Sender: {cfg['sender_email'] or 'email disabled'} · K3s: 1 control node + {cfg['worker_count']} worker(s)",
+        "note",
+    )
+    if (
+        command == "down"
+        and old.get("phase") == "destroyed"
+        and not active_state(state_directory()).exists()
+    ):
+        billing_links()
+        return
+    automatic = not wizard and (
+        command in ("up", "down")
+        or (
+            command == "install"
+            and old.get("phase", "applied") == "applied"
+            and bool(old)
+        )
+    )
+    confirm(
+        command,
+        account,
+        cfg["stack"],
+        cfg["worker_count"],
+        automatic=automatic,
+        wizard=wizard,
+    )
     env = {
         **os.environ,
         "AWS_REGION": region,
         "AWS_DEFAULT_REGION": region,
         "AWS_PAGER": "",
         "TF_IN_AUTOMATION": "1",
+        "TF_INPUT": "0",
+        "TF_VAR_deployment_account_id": account,
     }
     env.update(
         {
@@ -293,8 +445,12 @@ def main(command):
         # Terraform resolves local backend paths from the new module. Both
         # layouts then share the original state and its normal Terraform lock.
         relative = os.path.relpath(state_home, stackdir)
-        init_args.extend(["-backend-config=path=" + relative + "/terraform.tfstate",
-                          "-backend-config=workspace_dir=" + relative + "/terraform.tfstate.d"])
+        init_args.extend(
+            [
+                "-backend-config=path=" + relative + "/terraform.tfstate",
+                "-backend-config=workspace_dir=" + relative + "/terraform.tfstate.d",
+            ]
+        )
         env["TF_WORKSPACE"] = state_workspace(state_home)
 
     def terraform(*args):
@@ -312,9 +468,34 @@ def main(command):
             [tf, "-chdir=" + str(stackdir), "output", "-raw", name], env=env, text=True
         ).strip()
 
-    if state_home != stackdir and command in ("status", "seed", "deposits"):
+    if state_home != stackdir and command in (
+        "status",
+        "links",
+        "kube-dashboard",
+        "seed",
+        "deposits",
+    ):
         terraform(*init_args)
 
+    def links():
+        raw = subprocess.check_output(
+            [tf, "-chdir=" + str(stackdir), "output", "-json"], env=env, text=True
+        )
+        values = {
+            k: v["value"] for k, v in json.loads(raw).items() if not v.get("sensitive")
+        }
+        show_links(values, cfg, account)
+
+    if command == "links":
+        return links()
+    if command == "kube-dashboard":
+        try:
+            host = output("dashboard_host")
+        except subprocess.CalledProcessError:
+            raise SystemExit(
+                "Run make up in this checkout to enable the private Kubernetes dashboard."
+            )
+        return dashboard(cfg, output("cluster_instance_id"), host)
     if command == "test-email":
         line(
             "Invoke the signed-in stack’s notification Lambda with an AWS simulator recipient"
@@ -399,8 +580,7 @@ def main(command):
         )
         return
     if command == "status":
-        line("Studio endpoints and resources", "note")
-        terraform("output")
+        links()
         cluster = aws(
             "rds",
             "describe-db-clusters",
@@ -435,6 +615,11 @@ def main(command):
     terraform(*init_args)
     if command != "down":
         terraform("validate")
+    if command in ("install", "up", "reset"):
+        # Retain the desired configuration across a partial apply, including SES ownership.
+        record(
+            cfg, account, "applied" if active_state(state_home).is_file() else "pending"
+        )
     if command in ("down", "reset"):
         print(
             "Destroying the Terraform-managed stack, including the database.",
@@ -442,18 +627,25 @@ def main(command):
         )
         terraform("destroy", "-auto-approve", "-input=false")
         if command == "down":
-            settings_file.unlink(missing_ok=True)
+            record(cfg, account, "destroyed")
+            billing_links()
             line(
-                "Terraform destroyed this installation. A fresh make install can start again.",
+                "Terraform destroyed this installation. Run make up to rebuild with the saved profile and settings.",
                 "ok",
             )
             return
+        record(cfg, account, "pending")
     if command == "plan":
         terraform("plan", "-input=false")
         return
     line("6  ·  Deploy infrastructure and initialize the database")
     terraform("apply", "-auto-approve", "-input=false")
-    line("Studio deployed · " + output("site_url"), "ok")
+    record(cfg, account, "applied")
+    line(
+        "Terraform apply completed. Reprint these addresses anytime with make links.",
+        "ok",
+    )
+    links()
     if cfg["sender_email"]:
         line("Checking SES sender readiness", "note")
         sender = cfg["sender_email"]
@@ -493,14 +685,14 @@ def main(command):
         wait=1200 if cfg["worker_count"] else 720,
         expected=cfg["worker_count"] + 1,
     )
-    guide("owner")
     if not ready:
         line(
             "Infrastructure was applied. Check the bootstrap console using the troubleshooting section in README.md.",
             "warn",
         )
-    print("Reservations:", output("calendar_url"))
-    print("Portfolio editor:", output("site_url") + "/studio-editor")
+    line(
+        "Website · " + output("site_url") + "    |    All addresses · make links", "ok"
+    )
     print(
         "Email verification: make verify-email"
         if cfg["sender_email"]
@@ -514,6 +706,11 @@ if __name__ == "__main__":
         "command",
         choices=[
             "install",
+            "login",
+            "links",
+            "kube-dashboard",
+            "up-configure",
+            "down-configure",
             "up",
             "down",
             "reset",

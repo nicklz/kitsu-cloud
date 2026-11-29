@@ -95,10 +95,12 @@ application/web/wall.js
 application/web/wall.webp
 infra/kubernetes/CACHE.md
 infra/kubernetes/cache.yaml
+infra/kubernetes/headlamp.yaml
 infra/kubernetes/kubernetes.yaml
 infra/scripts/aws_bundle.py
 infra/scripts/console.py
 infra/scripts/dependencies.sh
+infra/scripts/endpoints.py
 infra/scripts/guide.py
 infra/scripts/init_database.py
 infra/scripts/lifecycle.py
@@ -110,6 +112,7 @@ infra/terraform/report/main.tf
 infra/terraform/studio/.terraform.lock.hcl
 infra/terraform/studio/bootstrap.sh.tftpl
 infra/terraform/studio/compute.tf
+infra/terraform/studio/dashboard.tf
 infra/terraform/studio/database.tf
 infra/terraform/studio/k3s-runtime.sh
 infra/terraform/studio/services.tf

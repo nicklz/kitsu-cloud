@@ -10,10 +10,15 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import console, guide, readiness, lifecycle
+import console, endpoints, guide, readiness, lifecycle
 
 
 class Installer(unittest.TestCase):
+    def setUp(self):
+        self.profiles = patch.object(console, "profiles", return_value=[])
+        self.mock_profiles = self.profiles.start()
+        self.addCleanup(self.profiles.stop)
+
     def test_hidden_keys_are_not_printed_or_written(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(
             console, "current_account", side_effect=[None, "123456789012"]
@@ -103,7 +108,18 @@ class Installer(unittest.TestCase):
             ), patch.object(
                 lifecycle.subprocess,
                 "check_output",
-                return_value="https://studio.example",
+                side_effect=lambda cmd, **kw: (
+                    json.dumps(
+                        {
+                            "site_url": {
+                                "value": "https://studio.example",
+                                "sensitive": False,
+                            }
+                        }
+                    )
+                    if "-json" in cmd
+                    else "https://studio.example"
+                ),
             ), patch.dict(
                 os.environ,
                 {
@@ -121,7 +137,7 @@ class Installer(unittest.TestCase):
             ):
                 for command in ["install", "up", "reset", "down"]:
                     lifecycle.main(command)
-                self.assertFalse(settings.exists())
+                self.assertEqual(json.loads(settings.read_text())["phase"], "destroyed")
                 phases = [
                     next(
                         t for t in ["init", "validate", "apply", "destroy"] if t in cmd
@@ -160,14 +176,21 @@ class Installer(unittest.TestCase):
             previous = root / "ops/stack"
             current.mkdir(parents=True)
             previous.mkdir(parents=True)
-            with patch.multiple(lifecycle, root=root, stackdir=current), patch.dict(os.environ, {}, clear=True):
+            with patch.multiple(lifecycle, root=root, stackdir=current), patch.dict(
+                os.environ, {}, clear=True
+            ):
                 self.assertEqual(lifecycle.state_directory(), current)
                 legacy_state = previous / "terraform.tfstate"
                 legacy_state.write_text("{}")
-                self.assertEqual(lifecycle.active_state(lifecycle.state_directory()), legacy_state)
+                self.assertEqual(
+                    lifecycle.active_state(lifecycle.state_directory()), legacy_state
+                )
                 (previous / ".terraform").mkdir()
                 (previous / ".terraform/environment").write_text("project-demo")
-                self.assertEqual(lifecycle.active_state(previous), previous / "terraform.tfstate.d/project-demo/terraform.tfstate")
+                self.assertEqual(
+                    lifecycle.active_state(previous),
+                    previous / "terraform.tfstate.d/project-demo/terraform.tfstate",
+                )
                 (current / "terraform.tfstate").write_text("{}")
                 with self.assertRaisesRegex(SystemExit, "Both"):
                     lifecycle.state_directory()
@@ -192,6 +215,183 @@ class Installer(unittest.TestCase):
             os.environ["STUDIO_WORKERS"] = "12"
             with self.assertRaisesRegex(SystemExit, "0, 1 or 2"):
                 lifecycle.configure("up", "123456789012")
+
+    def test_profile_choice_is_stable_and_expired_session_never_prompts(self):
+        self.mock_profiles.return_value = ["default", "Liz", "other"]
+        for env, saved, expected in (
+            ({}, "", "Liz"),
+            ({}, "other", "other"),
+            ({"AWS_PROFILE": "explicit"}, "other", "explicit"),
+            ({"AWS_ACCESS_KEY_ID": "fixture"}, "Liz", None),
+        ):
+            with self.subTest(env=env, saved=saved), patch.dict(
+                os.environ, env, clear=True
+            ), patch.object(
+                console, "current_account", return_value="123456789012"
+            ), patch.object(
+                console, "prompt", side_effect=AssertionError
+            ):
+                self.assertEqual(
+                    console.authenticate(saved, interactive=False), "123456789012"
+                )
+                self.assertEqual(os.environ.get("AWS_PROFILE"), expected)
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            console, "current_account", return_value=None
+        ), patch.object(sys.stdin, "isatty", return_value=True), patch.object(
+            console, "prompt", side_effect=AssertionError
+        ):
+            with self.assertRaisesRegex(SystemExit, "make login"):
+                console.authenticate("Liz", interactive=False)
+
+    def test_daily_and_configure_confirmations(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            sys.stdin, "isatty", return_value=True
+        ):
+            with patch.object(console, "prompt", side_effect=AssertionError):
+                for cmd in ("up", "down"):
+                    console.confirm(cmd, "123456789012", "studio", automatic=True)
+            with patch.object(console, "prompt", side_effect=["no", "other"]):
+                for cmd in ("up", "down"):
+                    with self.assertRaises(SystemExit):
+                        console.confirm(cmd, "123456789012", "studio", wizard=True)
+
+    def test_legacy_booking_only_setup_down_up_and_named_workspace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            module = root / "infra/terraform/studio"
+            module.mkdir(parents=True)
+            state = module / "terraform.tfstate"
+            state.write_text("{}")
+            settings = root / ".studio/deployment.json"
+            settings.parent.mkdir()
+            old = dict(
+                account="123456789012",
+                region="us-east-1",
+                stack="liz-dev",
+                worker_count=1,
+                sender_email="",
+                engine_version="16.4",
+                create_sender_identity=False,
+            )
+            settings.write_text(json.dumps(old))
+            with patch.multiple(
+                lifecycle,
+                root=root,
+                stackdir=module,
+                private=settings.parent,
+                settings_file=settings,
+            ), patch.dict(os.environ, {}, clear=True), patch.object(
+                sys.stdin, "isatty", return_value=True
+            ), patch.object(
+                lifecycle, "aws", side_effect=AssertionError
+            ), patch.object(
+                lifecycle, "prompt", side_effect=AssertionError
+            ):
+                cfg = lifecycle.configure("up", old["account"])
+                self.assertEqual((cfg["sender_email"], cfg["worker_count"]), ("", 1))
+                with self.assertRaisesRegex(SystemExit, "another AWS account"):
+                    lifecycle.configure("down", "999999999999")
+                state.unlink()
+                for command in ("up", "down"):
+                    with self.assertRaisesRegex(SystemExit, "state is missing"):
+                        lifecycle.configure(command, old["account"])
+                lifecycle.record(cfg, old["account"], "destroyed")
+                self.assertEqual(lifecycle.configure("up", old["account"]), cfg)
+                os.environ["TF_WORKSPACE"] = "other"
+                with self.assertRaisesRegex(SystemExit, "workspace differs"):
+                    lifecycle.configure("up", old["account"])
+
+    def test_links_include_real_targets_and_private_login_directions(self):
+        cfg = {"region": "us-east-1", "stack": "liz-dev", "sender_email": ""}
+        values = {
+            "site_url": "https://actual.execute-api.us-east-1.amazonaws.com",
+            "web_function": "deployed-web",
+            "cluster_instance_id": "i-001",
+            "cluster_worker_ids": ["i-002"],
+            "dashboard_host": "10.93.0.4",
+            "console_resources": {
+                "api": "actual",
+                "zone": "us-east-1b",
+                "node_vpc": "vpc-123",
+                "db_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-test-AbCd12",
+            },
+        }
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            endpoints.show_links(values, cfg, "123456789012")
+        report = out.getvalue()
+        for part in (
+            "/studio-editor",
+            "/reservations#ownerTools",
+            "/system-dashboard",
+            "make owner-key",
+            "make kube-dashboard",
+            "i-001",
+            "i-002",
+            "us-east-1b",
+            "vpc-123",
+            "rds%21cluster-test",
+            "cost-explorer",
+            "budgets",
+            "deployed-web",
+            "liz-dev-notifications",
+        ):
+            self.assertIn(part, report)
+        self.assertGreaterEqual(report.count("console.aws.amazon.com/"), 10)
+
+    def test_personal_login_uses_remote_browser_in_wsl(self):
+        with patch.dict(
+            os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}, clear=True
+        ), patch.object(sys.stdin, "isatty", return_value=True), patch.object(
+            console, "prompt", side_effect=["2", "Liz"]
+        ), patch.object(
+            console, "current_account", side_effect=[None, "123456789012"]
+        ), patch.object(
+            console.subprocess, "check_output", return_value="aws-cli/2.42.5"
+        ), patch.object(
+            console.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+        ) as child:
+            self.assertEqual(console.authenticate(), "123456789012")
+            child.assert_called_once_with(
+                [
+                    "aws",
+                    "login",
+                    "--profile",
+                    "Liz",
+                    "--region",
+                    "us-east-1",
+                    "--remote",
+                ]
+            )
+            self.assertEqual(os.environ["AWS_PROFILE"], "Liz")
+
+    def test_dashboard_opens_only_after_preparation_and_uses_private_host(self):
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(
+            sys.stdout, "isatty", return_value=True
+        ), patch.object(
+            endpoints.shutil, "which", return_value="session-manager-plugin"
+        ), patch.dict(
+            os.environ, {"STUDIO_DASHBOARD_PORT": "8001"}, clear=True
+        ), patch.object(
+            endpoints.subprocess, "run"
+        ) as child:
+            cfg = {"region": "us-east-1", "stack": "liz-dev"}
+            endpoints.dashboard(cfg, "i-123", "10.93.0.4")
+            prepare, tunnel = [c.args[0] for c in child.call_args_list]
+            self.assertEqual(prepare[-1], "liz-dev-dashboard")
+            self.assertIn("i-123", prepare)
+            self.assertEqual(
+                json.loads(tunnel[-1]),
+                {
+                    "host": ["10.93.0.4"],
+                    "portNumber": ["30466"],
+                    "localPortNumber": ["8001"],
+                },
+            )
+            child.reset_mock()
+            child.side_effect = subprocess.CalledProcessError(1, "aws")
+            with self.assertRaises(subprocess.CalledProcessError):
+                endpoints.dashboard(cfg, "i-123", "10.93.0.4")
+            self.assertEqual(child.call_count, 1)
 
     def test_pending_node_and_live_samples(self):
         def request(_, path):

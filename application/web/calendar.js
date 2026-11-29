@@ -661,6 +661,10 @@ export async function reservations(host) {
       organizer($("ownerContent"), () => load(false));
     }
   };
+  if (location.hash === "#ownerTools") {
+    ownerPanel.open = true;
+    ownerPanel.scrollIntoView();
+  }
   const catalog = await call("catalog");
   services = catalog.services;
   if (!services.some((s) => s.id === serviceId))

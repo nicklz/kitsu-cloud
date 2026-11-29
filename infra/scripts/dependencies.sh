@@ -40,7 +40,11 @@ studio_dep_aws_ok() {
   local version
   command -v aws >/dev/null 2>&1 || return 1
   version=$(aws --version 2>&1) || return 1
-  case "$version" in aws-cli/2.*) return 0 ;; *) return 1 ;; esac
+  case "$version" in aws-cli/2.*) ;; *) return 1 ;; esac
+  if [ "${STUDIO_NEEDS_BROWSER_LOGIN:-0}" = 1 ]; then
+    local minor="${version#aws-cli/2.}"
+    [ "${minor%%.*}" -ge 32 ]
+  fi
 }
 
 studio_dep_fetch() {
@@ -186,6 +190,30 @@ PYCHOICES
   fi
 )
 
+# Install the optional tunnel client on first use inside WSL/Ubuntu, without sudo.
+ensure_dashboard_plugin() (
+  set -e
+  if command -v session-manager-plugin >/dev/null 2>&1; then return 0; fi
+  if [ "$(uname -s)" != Linux ] || ! command -v dpkg-deb >/dev/null 2>&1; then
+    studio_dep_fail "Install the Session Manager plugin, then rerun make kube-dashboard: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html"
+    return 1
+  fi
+  local arch digest work dest
+  dest="$STUDIO_ROOT/.studio/tools/bin"
+  case "$(uname -m)" in
+    x86_64|amd64) arch=64bit; digest=53f51fcc67314a4bf85888a38a3967cd41f8d0f28a60a9469a63acf935ba713e ;;
+    arm64|aarch64) arch=arm64; digest=914eeca87b18b55356c58be197080f73742b3ca60d3823f0a45670dc9056aa9c ;;
+    *) studio_dep_fail "Unsupported Session Manager architecture."; return 1 ;;
+  esac
+  work=$(mktemp -d "$dest/.session-manager.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  studio_dep_note "Installing the AWS Session Manager client for the private browser tunnel"
+  studio_dep_fetch "https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.896.0/ubuntu_$arch/session-manager-plugin.deb" "$work/plugin.deb"
+  studio_dep_hash "$work/plugin.deb" "$digest"
+  dpkg-deb -x "$work/plugin.deb" "$work/pkg"
+  mv "$work/pkg/usr/local/sessionmanagerplugin/bin/session-manager-plugin" "$dest/session-manager-plugin"
+)
+
 ensure_tools() {
   local profile="${1:-}" root studio_dep_dir studio_dep_os studio_dep_node_arch studio_dep_tf_arch
   local studio_dep_apt_ready=0 chosen_tf
@@ -202,6 +230,14 @@ ensure_tools() {
   mkdir -p "$studio_dep_dir/bin" || return 1
   case ":$PATH:" in *":$studio_dep_dir/bin:"*) ;; *) PATH="$studio_dep_dir/bin:$PATH" ;; esac
   export PATH
+  if [ "${STUDIO_CHECK_TOOLS_ONLY:-0}" = 1 ]; then
+    if studio_dep_find_python && studio_dep_node_ok && studio_dep_tf_ok "${TERRAFORM:-terraform}" && studio_dep_aws_ok; then
+      TERRAFORM=$(command -v "${TERRAFORM:-terraform}"); export TERRAFORM
+      return 0
+    fi
+    studio_dep_fail "A required tool is missing in this shell. Run make install from this checkout in WSL."
+    return 1
+  fi
   if [ "$studio_dep_os" = linux ] && ! command -v make >/dev/null 2>&1; then
     studio_dep_apt make || return 1
   fi

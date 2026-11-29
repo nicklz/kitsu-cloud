@@ -3,7 +3,7 @@
 set -euo pipefail
 set +x
 cd "$(dirname "$0")"
-export STUDIO_ROOT="$PWD" AWS_PAGER="" AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
+export STUDIO_ROOT="$PWD" AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 command_name=${1:-install}
 if [[ -z ${NO_COLOR+x} && ${STUDIO_PLAIN:-0} != 1 && ( ${STUDIO_COLOR:-auto} == always || ( -t 1 && ${TERM:-dumb} != dumb ) ) ]]; then
   ink=$'\033[1;35m'; sage=$'\033[1;32m'; muted=$'\033[36m'; reset=$'\033[0m'
@@ -22,7 +22,7 @@ ready(){ printf '%s%s  %s%s\n' "$sage" "$check" "$1" "$reset"; }
 help_screen(){
  banner "command palette"
  printf '\n%s%-21s  %s%s\n' "$ink" 'make install' 'Set up missing tools, sign in, build, deploy and seed AWS' "$reset"
- printf '  %-19s  %s\n' 'make guide' 'Open the illustrated credential and sender setup guide' 'make up' 'Reconcile the existing installation' 'make plan' 'Preview infrastructure changes without creating AWS resources' 'make doctor' 'Check the tools and active AWS identity' 'make status' 'Show URLs, database and Kubernetes node' 'make seed' 'Initialize schema and sample data idempotently' 'make verify-email' 'Check sender identity and SES production access' 'make test-email' 'Send one reminder to the AWS mailbox simulator' 'make deposits' 'Connect optional Stripe credentials privately' 'make owner-key' 'Show the confidential organizer key' 'make down' 'Destroy this stack and its data' 'make reset' 'Destroy, recreate and reseed this stack' 'make dev' 'Start a local studio with SQLite' 'make local-key' 'Show the private local editor / organizer key' 'make test' 'Run the project test suites' 'make build' 'Build the website and AWS Lambda ZIPs' 'make clean' 'Remove local build output'
+ printf '  %-19s  %s\n' 'make login' 'Sign in or renew a personal AWS session without deploying' 'make guide' 'Open the illustrated credential and sender setup guide' 'make up' 'Build and auto-apply using your saved settings' 'make up configure' 'Pick a profile, sender and worker count before applying' 'make down configure' 'Pick a profile and confirm the stack before destroying' 'make links' 'Print the live URLs, sign-ins, AWS resources and costs' 'make kube-dashboard' 'Open the private Kubernetes UI through Session Manager' 'make plan' 'Preview infrastructure changes without creating AWS resources' 'make doctor' 'Check the tools and active AWS identity' 'make status' 'Show URLs, database and Kubernetes node' 'make seed' 'Initialize schema and sample data idempotently' 'make verify-email' 'Check sender identity and SES production access' 'make test-email' 'Send one reminder to the AWS mailbox simulator' 'make deposits' 'Connect optional Stripe credentials privately' 'make owner-key' 'Show the confidential organizer key' 'make down' 'Immediately destroy this stack and its data; keep local settings' 'make reset' 'Destroy, recreate and reseed this stack' 'make dev' 'Start a local studio with SQLite' 'make local-key' 'Show the private local editor / organizer key' 'make test' 'Run the project test suites' 'make build' 'Build the website and AWS Lambda ZIPs' 'make clean' 'Remove local build output'
 }
 case "$command_name" in
   help) help_screen; exit ;;
@@ -35,7 +35,7 @@ case "$command_name" in
     cat SETUP.md; exit ;;
   dev|test|build) profile="$command_name" ;;
   local-key) profile=local ;;
-  install|up|plan|down|reset|doctor|seed|status|verify-email|test-email|owner-key|deposits) profile=cloud ;;
+  install|login|up|up-configure|down-configure|links|kube-dashboard|plan|down|reset|doctor|seed|status|verify-email|test-email|owner-key|deposits) profile=cloud ;;
   *) printf 'Unknown command. Run make help.\n' >&2; exit 2 ;;
 esac
 # Keep stdout of this command suitable for piping directly into a password manager.
@@ -51,7 +51,14 @@ studio_dep_note(){
     *"Python "*) printf '  %s↗  Python · https://www.python.org/downloads/%s\n' "$muted" "$reset" >&2 ;;
   esac
   printf '  %s%s  %s%s\n' "$muted" "$mark" "$*" "$reset" >&2; }
+case "$command_name" in
+  up|down|links|status|owner-key|kube-dashboard) export STUDIO_CHECK_TOOLS_ONLY=1 ;;
+esac
+case "$command_name" in
+  install|login|up-configure|down-configure) export STUDIO_NEEDS_BROWSER_LOGIN=1 ;;
+esac
 ensure_tools "$profile"
+if [[ "$command_name" == kube-dashboard ]]; then ensure_dashboard_plugin; fi
 ready "Python · $("$PYTHON" --version 2>&1)"
 ready "Node.js · $(node --version)    npm · $(npm --version 2>/dev/null)"
 if [[ "$profile" == cloud ]]; then
