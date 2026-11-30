@@ -29,7 +29,7 @@ const pages = {
     "System",
     "Dashboard",
     "Read a Kubernetes cluster like a field journal. Trace CPU, memory, workload health and the overnight report.",
-    "An illustrated server rack beside a paper strip recording signals.",
+    "A painted server rack with orange Ethernet cables beside a monitor showing system health graphs.",
     "Explore the readings",
     "#workspace",
   ],
@@ -84,7 +84,7 @@ function projects(content) {
           '<a class="edition-card" href="' +
           url +
           '"><img class="card-art" src="' +
-          artwork(key) +
+          (key === "system" ? "/system-dashboard-home.webp" : artwork(key)) +
           '" alt="" width="1200" height="800" loading="lazy"><div><small>' +
           label +
           "</small><h3>" +

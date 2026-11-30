@@ -58,3 +58,17 @@ test("public monitoring snapshots keep only supported Redis and Kubernetes readi
  assert.deepEqual(cleanSnapshot({...base,cache:{state:"unavailable",hits:0}}).cache,{state:"unavailable"});
  assert.ok(!("cache" in cleanSnapshot(base)));
 });
+
+test("wide brushes keep their colors when another painter reads the wall",async()=>{
+ const base={key:crypto.randomUUID(),day,action:"add"};
+ for(const brush of ["flat","angled"]){
+  const drawing={brush,color:"#123456",palette:["#ba463a","#edc64c","#4b7fa5"],size:24,points:[[34,20],[60,55]]};
+  const mark=crypto.randomUUID();
+  assert.equal((await req("/api/wall",{...base,mark,drawing})).status,201);
+  const board=await (await req("/api/wall?after=0")).json();
+  assert.deepEqual(board.events.find(e=>e.mark===mark).drawing,drawing);
+  for(const invalid of [{brush:"round"},{palette:["red","blue"]}]){
+   assert.equal((await req("/api/wall",{...base,mark:crypto.randomUUID(),drawing:{...drawing,...invalid}})).status,400);
+  }
+ }
+});

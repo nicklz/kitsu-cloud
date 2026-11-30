@@ -22,7 +22,18 @@ async function body(request) {
 function drawing(input) {
   if(!input || !/^#[0-9a-f]{6}$/i.test(input.color) || !limit(input.size,1,36) || !Array.isArray(input.points) || input.points.length<1 || input.points.length>320) return null;
   if(!input.points.every(p=>Array.isArray(p)&&p.length===2&&limit(p[0],0,1000)&&limit(p[1],0,600))) return null;
-  return {color:input.color,size:input.size,points:input.points};
+  const stroke={color:input.color,size:input.size,points:input.points};
+  if(input.brush!==undefined){
+    if(!["round","flat","angled"].includes(input.brush))return null;
+    stroke.brush=input.brush;
+  }
+  if(input.palette!==undefined){
+    const palette=input.palette;
+    if(!["flat","angled"].includes(stroke.brush)||!Array.isArray(palette)||palette.length<2||palette.length>6)return null;
+    if(!palette.every(color=>typeof color==="string"&&/^#[0-9a-f]{6}$/i.test(color)))return null;
+    stroke.palette=palette;
+  }
+  return stroke;
 }
 export function cleanSnapshot(raw) {
   if(!raw || !Array.isArray(raw.nodes) || raw.nodes.length<1 || raw.nodes.length>32 || !limit(raw.taken,1,4102444800)) return null;
