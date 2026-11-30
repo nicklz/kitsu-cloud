@@ -78,7 +78,7 @@ function spawn() {
     y: rand(),
     z: rand(),
     phase: rand() * tau,
-    size: 7 + rand() * 13,
+    size: (7 + rand() * 13) * 1.2,
     speed: 13 + rand() * 24,
     wind: 3 + rand() * 15,
     wave: 10 + rand() * 38,
