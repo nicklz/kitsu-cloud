@@ -21,6 +21,9 @@ def check(origin, wait=0, clock=time.time, sleep=time.sleep, request=fetch, expe
         cache = False
         try:
             calendar = bool(request(origin, "/api/calendar/catalog").get("services"))
+        except (AttributeError, ValueError, KeyError, TypeError, OSError):
+            pass
+        try:
             data = request(origin, "/api/cluster").get("samples", [])
             latest = max(data, key=lambda row: row["taken"], default=None)
             fresh = bool(
@@ -29,7 +32,7 @@ def check(origin, wait=0, clock=time.time, sleep=time.sleep, request=fetch, expe
                 and sum(n["ready"] for n in latest["nodes"]) >= expected
             )
             cache = bool(latest and (latest.get("cache") or {}).get("state") == "ready")
-        except (ValueError, KeyError, TypeError, OSError):
+        except (AttributeError, ValueError, KeyError, TypeError, OSError):
             pass
         if calendar and fresh and cache:
             line(
@@ -38,16 +41,14 @@ def check(origin, wait=0, clock=time.time, sleep=time.sleep, request=fetch, expe
             )
             return True
         if clock() >= end:
-            line(
-                "Calendar "
-                + ("ready" if calendar else "pending")
-                + " · Kubernetes sample "
-                + ("ready" if fresh else "pending")
-                + " · Redis "
-                + ("ready" if cache else "pending")
-                + ". Run make status to check again.",
-                "warn",
-            )
+            failed = []
+            if not calendar:
+                failed.append("guest calendar")
+            if not fresh:
+                failed.append(f"fresh Kubernetes sample with {expected} ready node(s)")
+            if not cache:
+                failed.append("Redis readiness in the latest sample")
+            line("Readiness failed: " + ", ".join(failed) + ". Run make status to check again.", "warn")
             return False
         line(
             ("Calendar ready" if calendar else "Waiting for calendar")

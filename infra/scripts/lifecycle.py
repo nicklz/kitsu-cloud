@@ -599,7 +599,8 @@ def execute(command):
         for group in node["Reservations"]:
             for vm in group["Instances"]:
                 print("Kubernetes host:", vm["InstanceType"], "·", vm["State"]["Name"])
-        readiness(output("site_url"), expected=cfg["worker_count"] + 1)
+        if not readiness(output("site_url"), expected=cfg["worker_count"] + 1):
+            raise SystemExit(1)
         return
     if command == "seed":
         line("Initialize the schema and seed missing examples")
@@ -690,6 +691,8 @@ def execute(command):
             "Infrastructure was applied. Check the bootstrap console using the troubleshooting section in README.md.",
             "warn",
         )
+        if command == "up":
+            raise SystemExit(1)
     line(
         "Website · " + output("site_url") + "    |    All addresses · make links", "ok"
     )
