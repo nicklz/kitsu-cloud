@@ -59,7 +59,7 @@ resource "aws_lambda_function" "web" {
   timeout          = 90
   memory_size      = 512
   environment {
-    variables = { CLUSTER_ARN = aws_rds_cluster.studio.arn, DB_SECRET_ARN = aws_rds_cluster.studio.master_user_secret[0].secret_arn, PARAM_PREFIX = local.prefix, PUBLIC_URL = aws_apigatewayv2_api.studio.api_endpoint, MAIL_FUNCTION = local.function_names.mail, MAIL_ENABLED = tostring(var.sender_email != "") }
+    variables = { CLUSTER_ARN = aws_rds_cluster.studio.arn, DB_SECRET_ARN = aws_rds_cluster.studio.master_user_secret[0].secret_arn, PARAM_PREFIX = local.prefix, PUBLIC_URL = var.public_url, MAIL_FUNCTION = local.function_names.mail, MAIL_ENABLED = tostring(var.sender_email != "") }
   }
   depends_on = [aws_rds_cluster_instance.writer, aws_iam_role_policy.app, aws_iam_role_policy.logs]
 }
@@ -73,7 +73,7 @@ resource "aws_lambda_function" "mail" {
   timeout          = 120
   memory_size      = 128
   environment {
-    variables = { APP_FUNCTION = local.function_names.app, SENDER = var.sender_email, PUBLIC_URL = aws_apigatewayv2_api.studio.api_endpoint }
+    variables = { APP_FUNCTION = local.function_names.app, SENDER = var.sender_email, PUBLIC_URL = var.public_url }
   }
   depends_on = [aws_iam_role_policy.mail, aws_iam_role_policy.logs]
 }

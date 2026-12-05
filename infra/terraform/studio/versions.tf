@@ -28,6 +28,11 @@ variable "stack" {
     error_message = "Use 3–30 lowercase letters, numbers and internal hyphens."
   }
 }
+variable "public_url" {
+  type        = string
+  default     = "https://kitsu-cloud.com"
+  description = "Public origin used by the web and mail Lambdas."
+}
 variable "sender_email" {
   type    = string
   default = ""
