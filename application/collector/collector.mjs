@@ -3,7 +3,6 @@ import {createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import https from "node:https";
 import net from "node:net";
-import {pathToFileURL} from "node:url";
 
 const sec = () => Math.floor(Date.now()/1000);
 const sha = value => createHash("sha256").update(value).digest("hex");
@@ -333,5 +332,5 @@ async function runCollector(){
     console.log("Published cluster sample",JSON.stringify(result));
   }finally{client?.close();}
 }
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)
+if(import.meta.main)
   runCollector().catch(e=>{console.error("Collector failed:",e.message);process.exitCode=1;});
